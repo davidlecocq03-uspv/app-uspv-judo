@@ -3,7 +3,8 @@ import { initializeApp } from "firebase/app";
 import { getFirestore, collection, onSnapshot, doc, setDoc, deleteDoc } from "firebase/firestore";
 import { 
   Calendar, CheckCircle, XCircle, User, LogOut, 
-  MapPin, Clock, ShieldAlert, Activity
+  MapPin, Clock, ShieldAlert, Activity, BookOpen,
+  Edit3, Plus, X, Trash2, Check
 } from 'lucide-react';
 
 // --- CONFIGURATION FIREBASE ---
@@ -29,6 +30,27 @@ const HOLIDAYS_ZONE_A = [
   { start: '2027-07-03', end: '2027-09-01' }, // Été 2027
   { start: '2027-10-23', end: '2027-11-08' }  // Toussaint 2027
 ];
+
+// --- THÈMES RAPIDES POUR LE CAHIER DE SÉANCE ---
+const JUDO_THEMES = [
+  'Tachi-waza (Debout)',
+  'Ne-waza (Sol)',
+  'Uchi-komi',
+  'Randori',
+  'Chutes (Ukemi)',
+  'Kata',
+  'Jeux / Motricité',
+  'Passage de grade'
+];
+
+// Formate une date YYYY-MM-DD en français lisible (ex: Mercredi 16 décembre)
+const formatDateFr = (dateString) => {
+  if (!dateString) return '';
+  const [year, month, day] = dateString.split('-').map(Number);
+  const dateObj = new Date(year, month - 1, day);
+  const raw = dateObj.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' });
+  return raw.charAt(0).toUpperCase() + raw.slice(1);
+};
 
 // Vérifie si une date précise tombe pendant les vacances
 const isHoliday = (dateObj) => {
@@ -129,9 +151,15 @@ export default function App() {
   const [user, setUser] = useState(null);
   const [profile, setProfile] = useState(null);
   const [attendances, setAttendances] = useState([]);
+  const [sessionNotes, setSessionNotes] = useState([]);
   const [dynamicSchedule, setDynamicSchedule] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
   const [activeTab, setActiveTab] = useState('planning');
+  
+  // États pour le cahier de séance (filtre, édition, suppression)
+  const [logFilter, setLogFilter] = useState('all');
+  const [editingNote, setEditingNote] = useState(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState(null);
 
   // Chargement du profil
   useEffect(() => {
@@ -151,14 +179,33 @@ export default function App() {
 
   // Synchronisation Firebase en temps réel
   useEffect(() => {
-    const unsubscribe = onSnapshot(collection(db, "attendances"), (snapshot) => {
+    const unsubscribeAttendances = onSnapshot(collection(db, "attendances"), (snapshot) => {
       const attendancesData = [];
       snapshot.forEach((doc) => {
         attendancesData.push(doc.data());
       });
       setAttendances(attendancesData);
     });
-    return () => unsubscribe();
+
+    const unsubscribeNotes = onSnapshot(collection(db, "session_notes"), (snapshot) => {
+      const notesData = [];
+      snapshot.forEach((doc) => {
+        notesData.push(doc.data());
+      });
+      // Tri du plus récent au plus ancien
+      notesData.sort((a, b) => {
+        if (b.dateString !== a.dateString) {
+          return b.dateString.localeCompare(a.dateString);
+        }
+        return (b.updatedAt || 0) - (a.updatedAt || 0);
+      });
+      setSessionNotes(notesData);
+    });
+
+    return () => {
+      unsubscribeAttendances();
+      unsubscribeNotes();
+    };
   }, []);
 
   // Mise à jour du calendrier
@@ -215,6 +262,77 @@ export default function App() {
     localStorage.removeItem('uspv_profile');
   };
 
+  // --- GESTION DU CAHIER DE SÉANCE ---
+  const openNoteEditorForClass = (judoClass) => {
+    const existing = sessionNotes.find(n => n.id === judoClass.sessionId);
+    setEditingNote({
+      id: judoClass.sessionId,
+      dateString: judoClass.dateString,
+      level: judoClass.level,
+      tags: existing?.tags || [],
+      content: existing?.content || '',
+      isNewManual: false
+    });
+  };
+
+  const openManualNoteEditor = () => {
+    const now = new Date();
+    const localDate = new Date(now.getTime() - (now.getTimezoneOffset() * 60000));
+    const todayString = localDate.toISOString().split('T')[0];
+    setEditingNote({
+      id: `manual_${Date.now()}`,
+      dateString: todayString,
+      level: 'Cours Enfants',
+      tags: [],
+      content: '',
+      isNewManual: true
+    });
+  };
+
+  const toggleNoteTag = (tag) => {
+    if (!editingNote) return;
+    const hasTag = editingNote.tags.includes(tag);
+    const nextTags = hasTag
+      ? editingNote.tags.filter(t => t !== tag)
+      : [...editingNote.tags, tag];
+    setEditingNote({ ...editingNote, tags: nextTags });
+  };
+
+  const saveSessionNote = async (e) => {
+    e.preventDefault();
+    if (!editingNote || !profile?.name) return;
+
+    const trimmedContent = editingNote.content.trim();
+    if (editingNote.tags.length === 0 && !trimmedContent) {
+      setEditingNote(null);
+      return;
+    }
+
+    try {
+      await setDoc(doc(db, "session_notes", editingNote.id), {
+        id: editingNote.id,
+        dateString: editingNote.dateString,
+        level: editingNote.level,
+        tags: editingNote.tags,
+        content: trimmedContent,
+        authorName: profile.name,
+        updatedAt: Date.now()
+      });
+      setEditingNote(null);
+    } catch (error) {
+      console.error("Erreur lors de l'enregistrement de la note :", error);
+    }
+  };
+
+  const deleteSessionNote = async (noteId) => {
+    try {
+      await deleteDoc(doc(db, "session_notes", noteId));
+      setConfirmDeleteId(null);
+    } catch (error) {
+      console.error("Erreur lors de la suppression :", error);
+    }
+  };
+
   const groupedSchedule = dynamicSchedule.reduce((acc, curr) => {
     const dateOptions = { weekday: 'long', day: 'numeric', month: 'long' };
     const rawDateLabel = curr.classDate.toLocaleDateString('fr-FR', dateOptions);
@@ -230,6 +348,13 @@ export default function App() {
     const myAtt = attendances.find(a => a.sessionId === sessionId && a.teacherId === user.uid);
     return myAtt ? myAtt.status : 'none';
   };
+
+  const getSessionNote = (sessionId) => sessionNotes.find(n => n.id === sessionId);
+
+  const filteredNotes = sessionNotes.filter(note => {
+    if (logFilter === 'all') return true;
+    return note.level === logFilter;
+  });
 
   if (isLoading) {
     return (
@@ -418,6 +543,55 @@ export default function App() {
                               Absent
                             </button>
                           </div>
+
+                          {/* --- APERÇU / BOUTON CONTENU DU COURS --- */}
+                          {(() => {
+                            const note = getSessionNote(judoClass.sessionId);
+                            return (
+                              <div className="mt-3 pt-3 border-t border-gray-100">
+                                {note ? (
+                                  <div className="bg-amber-50/70 border border-amber-200/80 rounded-lg p-3">
+                                    <div className="flex items-center justify-between mb-1.5">
+                                      <span className="text-xs font-bold text-amber-800 flex items-center gap-1.5">
+                                        <BookOpen className="w-3.5 h-3.5" />
+                                        Contenu de la séance
+                                      </span>
+                                      <button
+                                        onClick={() => openNoteEditorForClass(judoClass)}
+                                        className="text-xs font-semibold text-amber-700 hover:text-amber-900 flex items-center gap-1"
+                                      >
+                                        <Edit3 className="w-3 h-3" />
+                                        Modifier
+                                      </button>
+                                    </div>
+                                    {note.tags && note.tags.length > 0 && (
+                                      <div className="flex flex-wrap gap-1 mb-1.5">
+                                        {note.tags.map(tag => (
+                                          <span key={tag} className="bg-white text-amber-800 text-[11px] font-semibold px-2 py-0.5 rounded-full border border-amber-200">
+                                            {tag}
+                                          </span>
+                                        ))}
+                                      </div>
+                                    )}
+                                    {note.content && (
+                                      <p className="text-sm text-gray-800 whitespace-pre-line">{note.content}</p>
+                                    )}
+                                    <p className="text-[11px] text-amber-700/80 mt-1.5 text-right">
+                                      Noté par {note.authorName}
+                                    </p>
+                                  </div>
+                                ) : (
+                                  <button
+                                    onClick={() => openNoteEditorForClass(judoClass)}
+                                    className="w-full py-2 px-3 rounded-lg border border-dashed border-gray-300 text-gray-500 hover:text-blue-600 hover:border-blue-300 hover:bg-blue-50/50 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors"
+                                  >
+                                    <BookOpen className="w-3.5 h-3.5" />
+                                    Noter le contenu / thème du cours
+                                  </button>
+                                )}
+                              </div>
+                            );
+                          })()}
                         </div>
                       );
                     })}
@@ -425,6 +599,136 @@ export default function App() {
                 </div>
               );
             })}
+          </div>
+        )}
+
+        {/* --- ONGLET CAHIER DE SÉANCE (HISTORIQUE PÉDAGOGIQUE) --- */}
+        {activeTab === 'cahier' && (
+          <div className="p-4 flex flex-col gap-5">
+            <div className="flex items-center justify-between">
+              <div>
+                <h2 className="text-lg font-bold text-gray-900">Cahier de séances</h2>
+                <p className="text-xs text-gray-500">Suivi de ce qui a été travaillé au dojo</p>
+              </div>
+              <button
+                onClick={openManualNoteEditor}
+                className="bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold py-2 px-3 rounded-xl shadow-sm flex items-center gap-1.5 transition-colors"
+              >
+                <Plus className="w-4 h-4" />
+                Ajouter
+              </button>
+            </div>
+
+            {/* Filtres par groupe */}
+            <div className="flex gap-2 bg-gray-100 p-1 rounded-xl">
+              {[
+                { key: 'all', label: 'Tous' },
+                { key: 'Cours Enfants', label: 'Enfants' },
+                { key: 'Cours Ado-Adultes', label: 'Ado-Adultes' }
+              ].map(tab => (
+                <button
+                  key={tab.key}
+                  onClick={() => setLogFilter(tab.key)}
+                  className={`flex-1 py-2 text-xs font-bold rounded-lg transition-all ${
+                    logFilter === tab.key
+                      ? 'bg-white text-blue-700 shadow-sm'
+                      : 'text-gray-500 hover:text-gray-700'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+
+            {/* Liste des séances notées */}
+            {filteredNotes.length === 0 ? (
+              <div className="bg-white border border-gray-200 rounded-2xl p-8 text-center flex flex-col items-center gap-2">
+                <BookOpen className="w-10 h-10 text-gray-300" />
+                <p className="text-gray-600 font-semibold text-sm">Aucune séance notée pour le moment</p>
+                <p className="text-gray-400 text-xs">
+                  Clique sur « Ajouter » ou note un cours directement depuis le planning.
+                </p>
+              </div>
+            ) : (
+              <div className="flex flex-col gap-3">
+                {filteredNotes.map(note => {
+                  const isEnfants = note.level === 'Cours Enfants';
+                  return (
+                    <div key={note.id} className="bg-white border border-gray-200 rounded-xl p-4 shadow-sm">
+                      <div className="flex items-start justify-between gap-2 mb-2">
+                        <div>
+                          <span className={`inline-block text-[10px] font-black uppercase px-2 py-0.5 rounded-full mb-1 ${
+                            isEnfants
+                              ? 'bg-emerald-100 text-emerald-800'
+                              : 'bg-indigo-100 text-indigo-800'
+                          }`}>
+                            {note.level}
+                          </span>
+                          <h3 className="text-sm font-bold text-gray-900">
+                            {formatDateFr(note.dateString)}
+                          </h3>
+                        </div>
+
+                        <div className="flex items-center gap-1">
+                          <button
+                            onClick={() => setEditingNote({ ...note, isNewManual: false })}
+                            className="p-1.5 text-gray-400 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition-colors"
+                            title="Modifier"
+                          >
+                            <Edit3 className="w-4 h-4" />
+                          </button>
+
+                          {confirmDeleteId === note.id ? (
+                            <div className="flex items-center gap-1 bg-red-50 px-2 py-1 rounded-lg border border-red-200">
+                              <button
+                                onClick={() => deleteSessionNote(note.id)}
+                                className="text-[11px] font-bold text-red-600 hover:text-red-800"
+                              >
+                                Confirmer
+                              </button>
+                              <button
+                                onClick={() => setConfirmDeleteId(null)}
+                                className="text-gray-400 hover:text-gray-600"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              onClick={() => setConfirmDeleteId(note.id)}
+                              className="p-1.5 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors"
+                              title="Supprimer"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {note.tags && note.tags.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5 mb-2">
+                          {note.tags.map(tag => (
+                            <span key={tag} className="bg-blue-50 text-blue-700 text-[11px] font-semibold px-2.5 py-0.5 rounded-full border border-blue-100">
+                              {tag}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+
+                      {note.content && (
+                        <p className="text-sm text-gray-700 bg-gray-50 rounded-lg p-3 border border-gray-100 whitespace-pre-line">
+                          {note.content}
+                        </p>
+                      )}
+
+                      <p className="text-[11px] text-gray-400 mt-2 text-right">
+                        Mis à jour par <span className="font-semibold text-gray-600">{note.authorName}</span>
+                      </p>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         )}
 
@@ -449,6 +753,116 @@ export default function App() {
         )}
       </main>
 
+      {/* --- FENÊTRE D'ÉDITION DU CONTENU DE SÉANCE --- */}
+      {editingNote && (
+        <div className="fixed inset-0 bg-black/50 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4">
+          <div className="bg-white w-full max-w-md rounded-t-2xl sm:rounded-2xl shadow-2xl p-5 max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between mb-4 pb-3 border-b border-gray-100">
+              <div>
+                <h3 className="font-bold text-gray-900 text-base flex items-center gap-2">
+                  <BookOpen className="w-5 h-5 text-blue-600" />
+                  Contenu du cours
+                </h3>
+                {!editingNote.isNewManual && (
+                  <p className="text-xs text-gray-500 mt-0.5">
+                    {editingNote.level} • {formatDateFr(editingNote.dateString)}
+                  </p>
+                )}
+              </div>
+              <button
+                onClick={() => setEditingNote(null)}
+                className="p-1.5 text-gray-400 hover:text-gray-700 bg-gray-100 rounded-full"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={saveSessionNote} className="flex flex-col gap-4">
+              {editingNote.isNewManual && (
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-bold text-gray-600 mb-1">Date</label>
+                    <input
+                      type="date"
+                      required
+                      value={editingNote.dateString}
+                      onChange={(e) => setEditingNote({ ...editingNote, dateString: e.target.value })}
+                      className="w-full px-3 py-2 text-sm rounded-xl border border-gray-200 focus:ring-2 focus:ring-blue-500 outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-gray-600 mb-1">Groupe</label>
+                    <select
+                      value={editingNote.level}
+                      onChange={(e) => setEditingNote({ ...editingNote, level: e.target.value })}
+                      className="w-full px-3 py-2 text-sm rounded-xl border border-gray-200 focus:ring-2 focus:ring-blue-500 outline-none bg-white"
+                    >
+                      <option value="Cours Enfants">Cours Enfants</option>
+                      <option value="Cours Ado-Adultes">Cours Ado-Adultes</option>
+                    </select>
+                  </div>
+                </div>
+              )}
+
+              <div>
+                <label className="block text-xs font-bold text-gray-600 mb-2">
+                  Thèmes travaillés (sélection rapide)
+                </label>
+                <div className="flex flex-wrap gap-2">
+                  {JUDO_THEMES.map(tag => {
+                    const selected = editingNote.tags.includes(tag);
+                    return (
+                      <button
+                        type="button"
+                        key={tag}
+                        onClick={() => toggleNoteTag(tag)}
+                        className={`text-xs font-semibold px-3 py-1.5 rounded-full border transition-all flex items-center gap-1 ${
+                          selected
+                            ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
+                            : 'bg-gray-50 text-gray-700 border-gray-200 hover:bg-gray-100'
+                        }`}
+                      >
+                        {selected && <Check className="w-3 h-3" />}
+                        {tag}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-gray-600 mb-1">
+                  Détails / Techniques précises
+                </label>
+                <textarea
+                  rows={3}
+                  value={editingNote.content}
+                  onChange={(e) => setEditingNote({ ...editingNote, content: e.target.value })}
+                  placeholder="Ex: Révision O-soto-gari, retournement sur tortue, 4 randoris de 2 min..."
+                  className="w-full px-3 py-2.5 text-sm rounded-xl border border-gray-200 focus:ring-2 focus:ring-blue-500 outline-none resize-none"
+                />
+              </div>
+
+              <div className="flex gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingNote(null)}
+                  className="flex-1 py-2.5 rounded-xl bg-gray-100 text-gray-600 font-semibold text-sm hover:bg-gray-200 transition-colors"
+                >
+                  Annuler
+                </button>
+                <button
+                  type="submit"
+                  className="flex-1 py-2.5 rounded-xl bg-blue-600 text-white font-bold text-sm hover:bg-blue-700 shadow-md transition-colors"
+                >
+                  Enregistrer
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
       <nav className="fixed bottom-0 left-0 right-0 bg-white border-t border-gray-200 pb-safe z-10">
         <div className="max-w-md mx-auto flex justify-around">
           <button 
@@ -457,6 +871,13 @@ export default function App() {
           >
             <Calendar className="w-6 h-6" />
             <span className="text-[10px] font-bold uppercase tracking-wider">Planning</span>
+          </button>
+          <button 
+            onClick={() => setActiveTab('cahier')}
+            className={`flex-1 py-4 flex flex-col items-center gap-1 transition-colors ${activeTab === 'cahier' ? 'text-blue-600' : 'text-gray-400 hover:text-gray-600'}`}
+          >
+            <BookOpen className="w-6 h-6" />
+            <span className="text-[10px] font-bold uppercase tracking-wider">Cahier</span>
           </button>
           <button 
             onClick={() => setActiveTab('profile')}
